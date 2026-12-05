@@ -1,6 +1,7 @@
 #include <android/log.h>
 #include <jni.h>
 #include <dlfcn.h>
+#include <locale.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -99,6 +100,37 @@ JNIEXPORT void JNICALL Java_com_zalith_pcl_bridge_ZLBridge_setLdLibraryPath(JNIE
 	const char* ldLibPathUtf = (*env)->GetStringUTFChars(env, ldLibraryPath, 0);
 	android_update_LD_LIBRARY_PATH(ldLibPathUtf);
 	(*env)->ReleaseStringUTFChars(env, ldLibraryPath, ldLibPathUtf);
+}
+
+// JDK 18 以后 sun.jnu.encoding 只读，由进程 locale 决定；-D 覆盖无效。
+// Android 进程默认没有 locale，bionic 回落到 C，非 ASCII 路径（中文存档名）
+// 会在 UnixPath.encode 里抛 InvalidPathException。这里在 JVM 创建前真正
+// 切换 libc locale，并把 nl_langinfo 的解析情况一并带回 Java 侧便于排查。
+//
+// 返回值："locale=<请求>; applied=<实际>; nl_langinfo=<found|missing>; codeset=<值>"
+JNIEXPORT jstring JNICALL Java_com_zalith_pcl_bridge_ZLBridge_setLocale(JNIEnv *env, jclass clazz, jstring localeName) {
+	const char *nameUtf = (*env)->GetStringUTFChars(env, localeName, 0);
+	const char *applied = setlocale(LC_ALL, nameUtf);
+	char appliedCopy[128];
+	appliedCopy[0] = '\0';
+	if (applied != NULL) snprintf(appliedCopy, sizeof(appliedCopy), "%s", applied);
+
+	// CODESET = 14（与 bionic 的 _NL_CTYPE_CODESET_NAME 一致）。
+	typedef char* (*nl_langinfo_t)(int);
+	nl_langinfo_t langinfo = (nl_langinfo_t) dlsym(RTLD_DEFAULT, "nl_langinfo");
+	const char *codeset = "n/a";
+	if (langinfo != NULL) {
+		char *value = langinfo(14);
+		if (value != NULL && value[0] != '\0') codeset = value;
+	}
+
+	char buffer[512];
+	snprintf(buffer, sizeof(buffer), "locale=%s; applied=%s; nl_langinfo=%s; codeset=%s",
+	         nameUtf, appliedCopy[0] ? appliedCopy : "<null>",
+	         langinfo != NULL ? "found" : "missing", codeset);
+	LOG_TO_D("setLocale: %s", buffer);
+	(*env)->ReleaseStringUTFChars(env, localeName, nameUtf);
+	return (*env)->NewStringUTF(env, buffer);
 }
 
 static char last_dlopen_error[1024];

@@ -70,6 +70,15 @@ public final class ZLBridge {
     @Keep public static native String getLastDlopenError();
 
     /**
+     * 在 JVM 创建前切换 libc locale。
+     *
+     * JDK 18 以后 sun.jnu.encoding 由进程 locale 决定且 -D 覆盖无效；不切到
+     * UTF-8 时，中文存档名会让 File.toPath() 抛 InvalidPathException。
+     * 返回应用的 locale 与 nl_langinfo 的解析情况（诊断用）。
+     */
+    @Keep public static native String setLocale(String locale);
+
+    /**
      * 让 SDL3 认为 main 已就绪。
      *
      * Cleanroom 通过 LWJGL 直接调用 SDL_InitSubSystem(SDL_INIT_VIDEO)，但它的入口

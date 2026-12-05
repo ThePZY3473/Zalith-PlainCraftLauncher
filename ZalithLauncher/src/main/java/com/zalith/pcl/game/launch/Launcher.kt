@@ -158,7 +158,16 @@ abstract class Launcher(
         runCatching {
             Os.setenv("LANG", "C.UTF-8", true)
             Os.setenv("LC_ALL", "C.UTF-8", true)
-            Logger.info("Launcher", "已设置进程 locale 为 C.UTF-8")
+            // 只设环境变量不够：JVM 用 setlocale/nl_langinfo 决定 sun.jnu.encoding，
+            // 而 bionic 在进程没有真正切换 locale 时仍报 ASCII。这里直接切 libc
+            // locale，失败则依次退到 bionic 认识的写法。
+            val applied = runCatching { ZLBridge.setLocale("C.UTF-8") }.getOrElse { "call failed: $it" }
+            Logger.info("Launcher", "setlocale(C.UTF-8) -> $applied")
+            if (applied.contains("applied=<null>")) {
+                val fallback = runCatching { ZLBridge.setLocale("C.utf8") }.getOrElse { "call failed: $it" }
+                Logger.info("Launcher", "setlocale(C.utf8) -> $fallback")
+            }
+            Logger.info("Launcher", "已尝试把进程 locale 切到 C.UTF-8")
         }.onFailure {
             Logger.warning("Launcher", "设置进程 locale 失败", it)
         }
