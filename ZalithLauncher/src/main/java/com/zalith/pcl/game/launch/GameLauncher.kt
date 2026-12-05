@@ -680,6 +680,11 @@ private fun setRendererEnv(envMap: MutableMap<String, String>, version: Version)
         val sfpewLibraryPath = getSfpewLibraryPath()
         envMap["SDL_OPENGL_LIBRARY"] = sfpewLibraryPath
         envMap["SDL_EGL_LIBRARY"] = sfpewLibraryPath
+        Logger.info(
+            TAG,
+            "SFPEW 已启用：renderer=${rendererId}, library=$sfpewLibraryPath, " +
+                "egl=${envMap["SFPEW_EGL"]}, relaxed=${envMap["SFPEW_RELAXED_CONTEXT"] ?: "0"}"
+        )
     }
 
     if (RendererPluginManager.selectedRendererPlugin != null) return

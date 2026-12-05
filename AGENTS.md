@@ -180,12 +180,21 @@ git diff upstream/main -- README.md NOTICE.md
 因此默认行为：**Krypton Wrapper（插件）+ 全局开关关闭 → 不启用**；MobileGlues 默认启用。
 测试 1.12.2-Cleanroom 时请留意渲染器是不是 MobileGlues，别把 SFPEW 的问题算到 Krypton 头上。
 
-### 未移植的两点（上游 2.8.2 有）
+### 渲染器级开关（已移植，对齐上游 2.8.2）
 
-- 渲染器级开关 `ConfigTarget.SfpewLayer` / `LoadedRenderer.sfpewLayerEnabled`：
-  我们这版没有 `RendererLaunchConfig` 那套，先沿用全局 + 版本级设置。
-- FPE 的版本下限豁免：我们这版 `MobileGluesRenderer` 没覆盖 `getMinMCVersion()`，
-  本来就不拦版本，不需要。
+- `ConfigTarget.SfpewLayer` + `ResolvedRendererConfig.sfpewLayerEnabled`
+- `MobileGluesRenderer.configSpec` 里的 `switch(id = "sfpewLayer", default = true)`
+- `isSfpewConfiguredFor()` 的优先级：渲染器配置（全局 + 版本覆盖）> 插件版本级 > 渲染器默认
+- 配置对话框按 `configSpec.entries` 自动渲染，UI 无需特判
+- 没有搬上游的 `RendererLaunchConfig` / `LoadedRenderer`，而是在
+  `SimpleFPEWrapper.kt` 里按需解析一次；上游 2.9 的 `LoadedRenderer` 重构
+  留到同步 2.9 时再补。
+
+仍未移植：
+
+- FPE 的版本下限豁免（2.9 的 `MobileGluesRenderer.getMinMCVersion(config)`：
+  关闭 SFPEW 时最低 1.17）。我们这版没覆盖 `getMinMCVersion()`，本来就不拦版本，
+  暂时不影响。
 
 ### Android 7 上的 AAR
 

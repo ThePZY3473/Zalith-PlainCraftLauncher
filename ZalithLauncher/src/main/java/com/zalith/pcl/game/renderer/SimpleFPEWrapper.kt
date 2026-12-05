@@ -19,6 +19,9 @@
 package com.zalith.pcl.game.renderer
 
 import com.zalith.pcl.game.plugin.Plugin
+import com.zalith.pcl.game.renderer.config.GlobalRendererConfigStore
+import com.zalith.pcl.game.renderer.config.VersionRendererConfigStore
+import com.zalith.pcl.game.renderer.config.resolveRendererConfig
 import com.zalith.pcl.game.version.installed.Version
 import com.zalith.pcl.game.version.mod.LocalMod
 import com.zalith.pcl.game.version.mod.isEnabled
@@ -34,13 +37,35 @@ fun getSfpewLibraryPath(): String = "${PathManager.DIR_NATIVE_LIB}/libSimpleFPEW
 
 /**
  * @return 判断启动 [version] 时是否已为 [renderer] 配置 SFPEW
+ *
+ * 渲染器配置规范里声明了 SFPEW 开关（[com.zalith.pcl.game.renderer.config.ConfigTarget.SfpewLayer]）
+ * 时以它为准；未声明时回落到插件的版本级设置或渲染器默认值。
  */
 fun isSfpewConfiguredFor(renderer: RendererInterface, version: Version): Boolean {
+    val configured = (renderer as? ConfigurableRenderer)?.loadSfpewLayerOverride(version)
+    if (configured != null) return configured
+
     return if (renderer is Plugin) {
         version.isSfpewPluginLayerEnabled()
     } else {
         renderer.supportsSfpewByDefault()
     }
+}
+
+/**
+ * 读取渲染器配置里的 SFPEW 开关（全局配置 + 当前版本覆盖）。
+ * @return 渲染器配置规范未声明该项时返回 `null`
+ */
+private fun ConfigurableRenderer.loadSfpewLayerOverride(version: Version): Boolean? {
+    val rendererId = getUniqueIdentifier()
+    GlobalRendererConfigStore.migrateLegacy(rendererId, legacyConfigKeys)
+    // 只有当前版本确实使用这个渲染器时，版本级配置才生效
+    val versionStore = if (version.getVersionConfig().renderer == rendererId) {
+        VersionRendererConfigStore(version.getVersionPath(), Renderers.getLegacyRendererIds())
+    } else {
+        null
+    }
+    return resolveRendererConfig(rendererId, configSpec, versionStore).sfpewLayerEnabled
 }
 
 /**

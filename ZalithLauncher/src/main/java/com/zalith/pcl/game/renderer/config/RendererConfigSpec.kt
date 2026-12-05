@@ -59,6 +59,8 @@ sealed interface ConfigScalar {
 sealed interface ConfigTarget {
     data class Environment(val key: String) : ConfigTarget
     data class JsonField(val key: String) : ConfigTarget
+    /** SFPEW 兼容层开关（只存在启动器配置里，不下发环境变量/JSON） */
+    data object SfpewLayer : ConfigTarget
 }
 
 /**
