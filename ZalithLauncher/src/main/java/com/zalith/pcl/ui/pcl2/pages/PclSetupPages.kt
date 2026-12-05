@@ -67,7 +67,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.materialkolor.PaletteStyle
 import com.zalith.pcl.game.download.assets.platform.Platform
 import com.zalith.pcl.game.plugin.driver.DriverPluginManager
-import com.zalith.pcl.game.plugin.renderer_v2.RendererV2Data
+import com.zalith.pcl.game.renderer.ConfigurableRenderer
 import com.zalith.pcl.game.renderer.RendererGpuCompat
 import com.zalith.pcl.game.renderer.Renderers
 import com.zalith.pcl.game.version.installed.GRAPHICS_API_CHOICES
@@ -351,23 +351,23 @@ private fun PclRenderingCard() {
     val driverNames = driverOptions.toMap() + (currentDriver to
         (driverOptions.firstOrNull { it.first == currentDriver }?.second ?: currentDriver))
 
-    // 新一代渲染器插件（MobileGlues 这类）会带一组可配置环境变量。
-    // 原生界面在「全局渲染器」右侧有枚齿轮，点开就是 `RendererV2ConfigDialog`；
-    // PCL 界面之前完全没有这个入口，装了插件也够不着 MOBILEGL_BACKEND_TYPE 之类的开关。
+    // 渲染器配置入口：内置渲染器（MobileGlues）与插件渲染器都可能带
+    // 声明式 `configSpec`（SFPEW 兼容层、MOBILEGL_BACKEND_TYPE 等）。
+    // 原先这里只认 `RendererV2Data`，导致内置 MobileGlues 和 v1 插件
+    // 在 PCL 界面里没有齿轮，SFPEW 开关根本点不到。
     val currentRendererId = AllSettings.renderer.state
     // 上游 2.8 起，渲染器配置是声明式的 `RendererConfigSpec`，由
     // `RendererConfigSession` 统一管理「本地覆盖 / 全局配置 / 规范默认值」三级解析。
     // 这里按当前渲染器建一个会话，弹窗直接渲染它的 states。
     val rendererConfigSession = remember(currentRendererId) {
         runCatching {
-            val data = Renderers.getRenderers()
-                .filterIsInstance<RendererV2Data>()
-                .firstOrNull { it.getUniqueIdentifier() == currentRendererId }
+            val configurable = Renderers.getRenderers()
+                .firstOrNull { it.getUniqueIdentifier() == currentRendererId } as? ConfigurableRenderer
                 ?: return@runCatching null
-            if (data.configSpec.entries.isEmpty()) return@runCatching null
+            if (configurable.configSpec.entries.isEmpty()) return@runCatching null
             RendererConfigSession(
-                rendererId = data.getUniqueIdentifier(),
-                spec = data.configSpec,
+                rendererId = configurable.getUniqueIdentifier(),
+                spec = configurable.configSpec,
                 localStore = GlobalRendererConfigStore,
             )
         }.getOrNull()
