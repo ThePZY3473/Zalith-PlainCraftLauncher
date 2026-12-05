@@ -680,6 +680,14 @@ private fun setRendererEnv(envMap: MutableMap<String, String>, version: Version)
         if (version.isSfpewRelaxedContextEnabled()) {
             envMap["SFPEW_RELAXED_CONTEXT"] = "1"
         }
+        // MobileGlues 是 GLES 后端，却会接受桌面 GL 的 EGL 上下文请求并返回
+        // GLES 上下文；SFPEW 默认对桌面 Core 请求直接透传，结果 SDL 的
+        // SDL_GL_GetAttribute(6)（查 GL_DEPTH_BITS）撞上 GL_INVALID_ENUM，
+        // Cleanroom 在 adoptContext 阶段就崩。让它把这些请求也走包装层，
+        // 由 SFPEW 补上桌面枚举。
+        if (rendererId.contains("mobileglues", ignoreCase = true)) {
+            envMap["SFPEW_WRAP_CORE"] = "1"
+        }
         val sfpewLibraryPath = getSfpewLibraryPath()
         envMap["SDL_OPENGL_LIBRARY"] = sfpewLibraryPath
         envMap["SDL_EGL_LIBRARY"] = sfpewLibraryPath
