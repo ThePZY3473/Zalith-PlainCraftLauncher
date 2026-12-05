@@ -47,8 +47,6 @@ void sdlBridgeSetPrimaryWindow(struct SDL_Window *window);
 // 由注入的 Android Surface 决定（与创建时的请求值同理，见 reusePrimaryWindow），
 // 缩放请求无实际意义，返回成功即可；调用方随后经 SDL_GetWindowSize 读回真实尺寸。
 bool SDL_SetWindowSize(SDL_Window *window, int w, int h);
-void *SDL_GL_GetProcAddress(const char *proc);
-void *eglGetProcAddress(const char *proc);
 
 DECL_DLSYM(SDL_InitSubSystem)
 DECL_DLSYM(SDL_SetHint);
@@ -66,8 +64,6 @@ DECL_DLSYM(SDL_CreateWindowWithProperties)
 DECL_DLSYM(SDL_DestroyWindow)
 DECL_DLSYM(SDL_EGL_GetProcAddress)
 DECL_DLSYM(SDL_SetWindowSize)
-DECL_DLSYM(SDL_GL_GetProcAddress)
-DECL_DLSYM(eglGetProcAddress)
 
 typedef void *EGLDisplay;
 typedef void *EGLConfig;
@@ -272,46 +268,6 @@ static EGLBoolean proxyEglSwapBuffers(EGLDisplay dpy, void *surface) {
     return sOrigEglSwapBuffers(dpy, surface);
 }
 
-// --- 桌面 GL 属性查询兼容 ---
-// Cleanroom 的 SDL 适配层在 adopt host context 时查询 SDL_GL_DEPTH_SIZE(6) /
-// SDL_GL_STENCIL_SIZE(7)，SDL 最终落到 glGetIntegerv(GL_DEPTH_BITS/GL_STENCIL_BITS)。
-// 这两个是桌面 GL 枚举，ES 语义或 SFPEW 包装层会返回 GL_INVALID_ENUM，
-// 导致 LWJGL Display.adoptContext 直接失败（Could not adopt the host OpenGL context）。
-// 这里对这两个枚举直接答值、不转发驱动，既给出合理位数也避免产生 GL 错误。
-#define GL_DEPTH_BITS_    0x0D56
-#define GL_STENCIL_BITS_  0x0D57
-typedef void (*glGetIntegerv_t)(unsigned int pname, int *params);
-
-static glGetIntegerv_t sOrigGlGetIntegerv = NULL;
-
-static void proxyGlGetIntegerv(unsigned int pname, int *params) {
-    if (params == NULL) return;
-    if (pname == GL_DEPTH_BITS_) {
-        LOG_TO_I("SDL_Hook: glGetIntegerv(GL_DEPTH_BITS) -> 24");
-        params[0] = 24;
-        return;
-    }
-    if (pname == GL_STENCIL_BITS_) {
-        LOG_TO_I("SDL_Hook: glGetIntegerv(GL_STENCIL_BITS) -> 8");
-        params[0] = 8;
-        return;
-    }
-    if (sOrigGlGetIntegerv != NULL) sOrigGlGetIntegerv(pname, params);
-}
-
-// GL 函数解析出口统一注入代理（SDL_LoadFunction 与 SDL_EGL_GetProcAddress 共用）
-static void *injectGlProxy(const char *name, void *resolved) {
-    if (name == NULL || resolved == NULL) return resolved;
-    if (strcmp(name, "glGetIntegerv") == 0) {
-        if (sOrigGlGetIntegerv == NULL) sOrigGlGetIntegerv = (glGetIntegerv_t) resolved;
-        if (resolved != (void *) proxyGlGetIntegerv) {
-            LOG_TO_I("SDL_Hook: injecting glGetIntegerv proxy");
-            resolved = (void *) proxyGlGetIntegerv;
-        }
-    }
-    return resolved;
-}
-
 // EGL 函数解析出口统一注入代理（bytehook 层与 dlsym 代理层共用）
 static void *injectEglProxy(const char *name, void *resolved) {
     if (name == NULL) return resolved;
@@ -332,21 +288,7 @@ static void *injectEglProxy(const char *name, void *resolved) {
 static void *custom_SDL_LoadFunction_Func(void *handle, const char *name) {
     void *r = BYTEHOOK_CALL_PREV(custom_SDL_LoadFunction_Func, SDL_LoadFunction_t, handle, name);
     BYTEHOOK_POP_STACK();
-    return injectGlProxy(name, injectEglProxy(name, r));
-}
-
-// SDL 的 GL 函数解析入口：SDL_GL_GetAttribute 等内部也经它取 glGetIntegerv
-static void *custom_SDL_GL_GetProcAddress_Func(const char *proc) {
-    void *r = BYTEHOOK_CALL_PREV(custom_SDL_GL_GetProcAddress_Func, SDL_GL_GetProcAddress_t, proc);
-    BYTEHOOK_POP_STACK();
-    return injectGlProxy(proc, r);
-}
-
-// 部分实现（含 lwjgly / LWJGL 的 EGL 绑定）直接调 eglGetProcAddress 取 GL 入口
-static void *custom_eglGetProcAddress_Func(const char *proc) {
-    void *r = BYTEHOOK_CALL_PREV(custom_eglGetProcAddress_Func, eglGetProcAddress_t, proc);
-    BYTEHOOK_POP_STACK();
-    return injectGlProxy(proc, r);
+    return injectEglProxy(name, r);
 }
 
 // SDL 公共 EGL 解析入口，可绕过 SDL_LoadFunction；补齐同样的代理
@@ -364,7 +306,7 @@ static void *custom_SDL_EGLGetProcAddress_Func(const char *proc) {
         if (sOrigEglSwapBuffers == NULL) sOrigEglSwapBuffers = (eglSwapBuffers_t) r;
         if (r != (void *) proxyEglSwapBuffers) r = (void *) proxyEglSwapBuffers;
     }
-    return injectGlProxy(proc, r);
+    return r;
 }
 
 // --- Vulkan 加载器一致性 ---
@@ -644,7 +586,7 @@ static void *proxy_SDL_LoadObject(const char *path) {
 }
 
 static void *proxy_SDL_LoadFunction(void *handle, const char *name) {
-    return injectGlProxy(name, injectEglProxy(name, realSdlLoadFunction(handle, name)));
+    return injectEglProxy(name, realSdlLoadFunction(handle, name));
 }
 
 static void proxy_SDL_UnloadObject(void *handle) {
@@ -684,10 +626,7 @@ void create_sdl_hooks(bytehook_stub_t (*bytehook_hook_all_p)(const char *callee_
     bytehook_stub_t stub_SDL_DestroyWindow = bytehook_hook_all_p(NULL, "SDL_DestroyWindow", &custom_SDL_DestroyWindow_Func, NULL, NULL);
     // Cleanroom 1.12.2 启动期硬调 window.size()，吞掉缩放请求避免 SDL_Unsupported
     bytehook_stub_t stub_SDL_SetWindowSize = bytehook_hook_all_p(NULL, "SDL_SetWindowSize", &custom_SDL_SetWindowSize_Func, NULL, NULL);
-    // GL 函数解析入口：为 glGetIntegerv 的桌面 GL 枚举补齐返回值
-    bytehook_stub_t stub_SDL_GL_GetProcAddress = bytehook_hook_all_p(NULL, "SDL_GL_GetProcAddress", &custom_SDL_GL_GetProcAddress_Func, NULL, NULL);
-    bytehook_stub_t stub_eglGetProcAddress = bytehook_hook_all_p(NULL, "eglGetProcAddress", &custom_eglGetProcAddress_Func, NULL, NULL);
-    LOG_TO_I("SDL_Hook: Successfully initialized SDL hooks, stubs: InitSubSystem=%p GetWindowFromEvent=%p GetWindowFromID=%p LoadFunction=%p CreateWindow=%p CreateWindowWithProps=%p LoadObject=%p UnloadObject=%p DestroyWindow=%p SetWindowSize=%p GLGetProcAddress=%p eglGetProcAddress=%p", stub_SDL_InitSubSystem, stub_SDL_GetWindowFromEvent, stub_SDL_GetWindowFromID, stub_SDL_LoadFunction, stub_SDL_CreateWindow, stub_SDL_CreateWindowWithProperties, stub_SDL_LoadObject, stub_SDL_UnloadObject, stub_SDL_DestroyWindow, stub_SDL_SetWindowSize, stub_SDL_GL_GetProcAddress, stub_eglGetProcAddress);
+    LOG_TO_I("SDL_Hook: Successfully initialized SDL hooks, stubs: InitSubSystem=%p GetWindowFromEvent=%p GetWindowFromID=%p LoadFunction=%p CreateWindow=%p CreateWindowWithProps=%p LoadObject=%p UnloadObject=%p DestroyWindow=%p SetWindowSize=%p", stub_SDL_InitSubSystem, stub_SDL_GetWindowFromEvent, stub_SDL_GetWindowFromID, stub_SDL_LoadFunction, stub_SDL_CreateWindow, stub_SDL_CreateWindowWithProperties, stub_SDL_LoadObject, stub_SDL_UnloadObject, stub_SDL_DestroyWindow, stub_SDL_SetWindowSize);
 }
 
 /** customDlsym 出口：把 SDL 符号的解析结果换成 dlsym 层代理；返回 NULL 表示不拦截 */
@@ -731,9 +670,6 @@ void *sdlDlsymProxy(const char *symbol, void *real) {
     if (strcmp(symbol, "SDL_SetWindowSize") == 0) {
         if (realSdlSetWindowSize == NULL) realSdlSetWindowSize = (sdlSetWindowSize_t) real;
         return (void *) proxy_SDL_SetWindowSize;
-    }
-    if (strcmp(symbol, "glGetIntegerv") == 0) {
-        return injectGlProxy(symbol, real);
     }
     return NULL;
 }
