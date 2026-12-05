@@ -268,6 +268,41 @@ static EGLBoolean proxyEglSwapBuffers(EGLDisplay dpy, void *surface) {
     return sOrigEglSwapBuffers(dpy, surface);
 }
 
+// --- 桌面 GL 属性查询兼容 ---
+// Cleanroom 的 SDL 适配层在 adopt host context 时查询 SDL_GL_DEPTH_SIZE(6) /
+// SDL_GL_STENCIL_SIZE(7)，SDL 最终落到 glGetIntegerv(GL_DEPTH_BITS/GL_STENCIL_BITS)。
+// 这两个是桌面 GL 枚举，ES 语义或 SFPEW 包装层会返回 GL_INVALID_ENUM，
+// 导致 LWJGL Display.adoptContext 直接失败（Could not adopt the host OpenGL context）。
+// 这里对这两个枚举直接答值、不转发驱动，既给出合理位数也避免产生 GL 错误。
+#define GL_DEPTH_BITS_    0x0D56
+#define GL_STENCIL_BITS_  0x0D57
+typedef void (*glGetIntegerv_t)(unsigned int pname, int *params);
+
+static glGetIntegerv_t sOrigGlGetIntegerv = NULL;
+
+static void proxyGlGetIntegerv(unsigned int pname, int *params) {
+    if (params == NULL) return;
+    if (pname == GL_DEPTH_BITS_) {
+        params[0] = 24;
+        return;
+    }
+    if (pname == GL_STENCIL_BITS_) {
+        params[0] = 8;
+        return;
+    }
+    if (sOrigGlGetIntegerv != NULL) sOrigGlGetIntegerv(pname, params);
+}
+
+// GL 函数解析出口统一注入代理（SDL_LoadFunction 与 SDL_EGL_GetProcAddress 共用）
+static void *injectGlProxy(const char *name, void *resolved) {
+    if (name == NULL || resolved == NULL) return resolved;
+    if (strcmp(name, "glGetIntegerv") == 0) {
+        if (sOrigGlGetIntegerv == NULL) sOrigGlGetIntegerv = (glGetIntegerv_t) resolved;
+        if (resolved != (void *) proxyGlGetIntegerv) resolved = (void *) proxyGlGetIntegerv;
+    }
+    return resolved;
+}
+
 // EGL 函数解析出口统一注入代理（bytehook 层与 dlsym 代理层共用）
 static void *injectEglProxy(const char *name, void *resolved) {
     if (name == NULL) return resolved;
@@ -288,7 +323,7 @@ static void *injectEglProxy(const char *name, void *resolved) {
 static void *custom_SDL_LoadFunction_Func(void *handle, const char *name) {
     void *r = BYTEHOOK_CALL_PREV(custom_SDL_LoadFunction_Func, SDL_LoadFunction_t, handle, name);
     BYTEHOOK_POP_STACK();
-    return injectEglProxy(name, r);
+    return injectGlProxy(name, injectEglProxy(name, r));
 }
 
 // SDL 公共 EGL 解析入口，可绕过 SDL_LoadFunction；补齐同样的代理
@@ -306,7 +341,7 @@ static void *custom_SDL_EGLGetProcAddress_Func(const char *proc) {
         if (sOrigEglSwapBuffers == NULL) sOrigEglSwapBuffers = (eglSwapBuffers_t) r;
         if (r != (void *) proxyEglSwapBuffers) r = (void *) proxyEglSwapBuffers;
     }
-    return r;
+    return injectGlProxy(proc, r);
 }
 
 // --- Vulkan 加载器一致性 ---
@@ -586,7 +621,7 @@ static void *proxy_SDL_LoadObject(const char *path) {
 }
 
 static void *proxy_SDL_LoadFunction(void *handle, const char *name) {
-    return injectEglProxy(name, realSdlLoadFunction(handle, name));
+    return injectGlProxy(name, injectEglProxy(name, realSdlLoadFunction(handle, name)));
 }
 
 static void proxy_SDL_UnloadObject(void *handle) {
