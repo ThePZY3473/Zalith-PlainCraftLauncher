@@ -41,6 +41,13 @@ void calculateFPS(void);
 // input_bridge_v3.c（libpojavexec.so），SDL 主窗口创建/销毁时同步指针，供文本输入通道判定渲染路径
 void sdlBridgeSetPrimaryWindow(struct SDL_Window *window);
 
+// SDL3 的 Android 驱动不实现 SetWindowSize 回调，SDL_SetWindowSize 会返回
+// SDL_Unsupported。Cleanroom 的 setInitialDisplayMode 在启动期硬调 window.size()
+// （SDL.check 直接抛 SDLException），1.12.2 因此启动即崩。本集成模式下窗口尺寸
+// 由注入的 Android Surface 决定（与创建时的请求值同理，见 reusePrimaryWindow），
+// 缩放请求无实际意义，返回成功即可；调用方随后经 SDL_GetWindowSize 读回真实尺寸。
+bool SDL_SetWindowSize(SDL_Window *window, int w, int h);
+
 DECL_DLSYM(SDL_InitSubSystem)
 DECL_DLSYM(SDL_SetHint);
 DECL_DLSYM(SDL_SetTextInputArea);
@@ -56,6 +63,7 @@ DECL_DLSYM(SDL_CreateWindow)
 DECL_DLSYM(SDL_CreateWindowWithProperties)
 DECL_DLSYM(SDL_DestroyWindow)
 DECL_DLSYM(SDL_EGL_GetProcAddress)
+DECL_DLSYM(SDL_SetWindowSize)
 
 typedef void *EGLDisplay;
 typedef void *EGLConfig;
@@ -364,6 +372,14 @@ static void custom_SDL_DestroyWindow_Func(SDL_Window *window) {
     BYTEHOOK_POP_STACK();
 }
 
+// Android 尺寸语义下吞掉缩放请求（见文件上方 SDL_SetWindowSize 说明）
+static bool custom_SDL_SetWindowSize_Func(SDL_Window *window, int w, int h) {
+    (void) window;
+    (void) w;
+    (void) h;
+    return true;
+}
+
 // SDL_InitSubSystem 的 launcher 集成准备，bytehook 层与 dlsym 代理层共用
 static bool sdlInitSubSystemPrepare(SDL_InitFlags flags) {
     // Call notifyLauncher on SDL_InitSubSystem, this sets up all the JNI stuff needed by SDL.
@@ -487,6 +503,7 @@ typedef SDL_Window *(*sdlGetWindowFromID_t)(uint32_t);
 typedef void *(*sdlLoadObject_t)(const char *);
 typedef void *(*sdlLoadFunction_t)(void *, const char *);
 typedef void (*sdlUnloadObject_t)(void *);
+typedef bool (*sdlSetWindowSize_t)(SDL_Window *, int, int);
 
 static sdlInitSubSystem_t realSdlInitSubSystem = NULL;
 static sdlCreateWindow_t realSdlCreateWindow = NULL;
@@ -497,6 +514,7 @@ static sdlGetWindowFromID_t realSdlGetWindowFromID = NULL;
 static sdlLoadObject_t realSdlLoadObject = NULL;
 static sdlLoadFunction_t realSdlLoadFunction = NULL;
 static sdlUnloadObject_t realSdlUnloadObject = NULL;
+static sdlSetWindowSize_t realSdlSetWindowSize = NULL;
 
 static bool proxy_SDL_InitSubSystem(SDL_InitFlags flags) {
     if (!sdlInitSubSystemPrepare(flags)) return false;
@@ -580,6 +598,14 @@ static void proxy_SDL_UnloadObject(void *handle) {
     realSdlUnloadObject(handle);
 }
 
+// 与 custom_SDL_SetWindowSize_Func 同一语义，服务 dlsym 解析的调用方
+static bool proxy_SDL_SetWindowSize(SDL_Window *window, int w, int h) {
+    (void) window;
+    (void) w;
+    (void) h;
+    return true;
+}
+
 void create_sdl_hooks(bytehook_stub_t (*bytehook_hook_all_p)(const char *callee_path_name, const char *sym_name, void *new_func,
                                                              bytehook_hooked_t hooked, void *hooked_arg)) {
     // Don't set callee_path_name to anything besides NULL or else it won't be able to find the symbol
@@ -598,7 +624,9 @@ void create_sdl_hooks(bytehook_stub_t (*bytehook_hook_all_p)(const char *callee_
     bytehook_stub_t stub_SDL_UnloadObject = bytehook_hook_all_p(NULL, "SDL_UnloadObject", &custom_SDL_UnloadObject_Func, NULL, NULL);
     // 主窗口销毁跟踪，配合窗口复用（见 custom_SDL_DestroyWindow_Func）
     bytehook_stub_t stub_SDL_DestroyWindow = bytehook_hook_all_p(NULL, "SDL_DestroyWindow", &custom_SDL_DestroyWindow_Func, NULL, NULL);
-    LOG_TO_I("SDL_Hook: Successfully initialized SDL hooks, stubs: InitSubSystem=%p GetWindowFromEvent=%p GetWindowFromID=%p LoadFunction=%p CreateWindow=%p CreateWindowWithProps=%p LoadObject=%p UnloadObject=%p DestroyWindow=%p", stub_SDL_InitSubSystem, stub_SDL_GetWindowFromEvent, stub_SDL_GetWindowFromID, stub_SDL_LoadFunction, stub_SDL_CreateWindow, stub_SDL_CreateWindowWithProperties, stub_SDL_LoadObject, stub_SDL_UnloadObject, stub_SDL_DestroyWindow);
+    // Cleanroom 1.12.2 启动期硬调 window.size()，吞掉缩放请求避免 SDL_Unsupported
+    bytehook_stub_t stub_SDL_SetWindowSize = bytehook_hook_all_p(NULL, "SDL_SetWindowSize", &custom_SDL_SetWindowSize_Func, NULL, NULL);
+    LOG_TO_I("SDL_Hook: Successfully initialized SDL hooks, stubs: InitSubSystem=%p GetWindowFromEvent=%p GetWindowFromID=%p LoadFunction=%p CreateWindow=%p CreateWindowWithProps=%p LoadObject=%p UnloadObject=%p DestroyWindow=%p SetWindowSize=%p", stub_SDL_InitSubSystem, stub_SDL_GetWindowFromEvent, stub_SDL_GetWindowFromID, stub_SDL_LoadFunction, stub_SDL_CreateWindow, stub_SDL_CreateWindowWithProperties, stub_SDL_LoadObject, stub_SDL_UnloadObject, stub_SDL_DestroyWindow, stub_SDL_SetWindowSize);
 }
 
 /** customDlsym 出口：把 SDL 符号的解析结果换成 dlsym 层代理；返回 NULL 表示不拦截 */
@@ -638,6 +666,10 @@ void *sdlDlsymProxy(const char *symbol, void *real) {
     if (strcmp(symbol, "SDL_UnloadObject") == 0) {
         if (realSdlUnloadObject == NULL) realSdlUnloadObject = (sdlUnloadObject_t) real;
         return (void *) proxy_SDL_UnloadObject;
+    }
+    if (strcmp(symbol, "SDL_SetWindowSize") == 0) {
+        if (realSdlSetWindowSize == NULL) realSdlSetWindowSize = (sdlSetWindowSize_t) real;
+        return (void *) proxy_SDL_SetWindowSize;
     }
     return NULL;
 }

@@ -54,6 +54,7 @@ import com.zalith.pcl.game.plugin.Plugin
 import com.zalith.pcl.game.plugin.driver.DriverPluginManager
 import com.zalith.pcl.game.plugin.renderer.RendererPluginManager
 import com.zalith.pcl.game.renderer.RendererCompat
+import com.zalith.pcl.game.renderer.RendererInterface
 import com.zalith.pcl.game.renderer.Renderers
 import com.zalith.pcl.game.renderer.getSfpewLibraryPath
 import com.zalith.pcl.game.renderer.isSfpewEnabledFor
@@ -640,8 +641,10 @@ private fun setRendererEnv(envMap: MutableMap<String, String>, version: Version)
     val renderer = Renderers.getCurrentRenderer()
     val rendererId = renderer.getRendererId()
 
-    // SDL 环境变量
-    envMap["SDL_OPENGL_LIBRARY"] = rendererId
+    // SDL 需要的是能被 dlopen 的 GL 库，而不是渲染器 ID：
+    // 传 "opengles3_mobileglues" 之类的 ID 会加载失败，SDL 回落到系统 libGLESv2，
+    // 与 LWJGL 侧的渲染器库不是同一套 GL，表现为 GL 版本解析失败、1280 Invalid enum 等。
+    envMap["SDL_OPENGL_LIBRARY"] = resolveRendererGlLibrary(renderer)
 
     if (rendererId.startsWith("opengles2")) {
         envMap["LIBGL_ES"] = "2"
@@ -720,6 +723,19 @@ private fun setRendererEnv(envMap: MutableMap<String, String>, version: Version)
 private fun getRendererLibrary(): String? {
     return if (!Renderers.isCurrentRendererValid()) null
     else Renderers.getCurrentRenderer().getRendererLibrary()
+}
+
+/**
+ * 渲染器 GL 库的可加载路径。
+ * 插件渲染器的 [RendererInterface.getRendererLibrary] 返回绝对路径；
+ * 内置渲染器返回库名（如 libmobileglues.so），这里优先拼成 nativeLibraryDir 下的绝对路径，
+ * 文件不存在时回落库名交给 linker 按 namespace 搜索。
+ */
+private fun resolveRendererGlLibrary(renderer: RendererInterface): String {
+    val library = renderer.getRendererLibrary()
+    if (library.startsWith("/")) return library
+    val candidate = File(PathManager.DIR_NATIVE_LIB, library)
+    return if (candidate.isFile) candidate.absolutePath else library
 }
 
 /** 传给游戏进程的 GL 库：启用 SFPEW 时指向兼容层，否则回到渲染器自己的库。 */
