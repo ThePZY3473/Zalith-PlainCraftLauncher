@@ -53,6 +53,7 @@ import com.zalith.pcl.game.multirt.RuntimesManager
 import com.zalith.pcl.game.plugin.Plugin
 import com.zalith.pcl.game.plugin.driver.DriverPluginManager
 import com.zalith.pcl.game.plugin.renderer.RendererPluginManager
+import com.zalith.pcl.game.path.getResourcesHome
 import com.zalith.pcl.game.renderer.RendererCompat
 import com.zalith.pcl.game.renderer.RendererInterface
 import com.zalith.pcl.game.renderer.Renderers
@@ -185,12 +186,48 @@ class GameLauncher(
 
         initLwjglComponent(activity, detectLwjglVersion(gameManifest))
 
+        // 1.5.2 及更早的版本要在这里补齐声音资源，见函数注释
+        withContext(Dispatchers.IO) {
+            prepareLegacyResources()
+        }
+
         return launchGame(
             screenSize = screenSize,
             clientJar = clientJar,
             javaRuntime = javaRuntime,
             customArgs = customArgs,
         )
+    }
+
+    /**
+     * 1.5.2 及更早版本的声音资源准备。
+     *
+     * 这些版本的 ThreadDownloadResources 用 `new File(mcDataDir, "resources/")`
+     * 扫描本地声音资源，完全不读 --assetsDir；而开启版本隔离后 mcDataDir 是
+     * <gameHome>/versions/<ver>，共享资源却下载在 <gameHome>/resources 下。
+     * 于是游戏注册不到任何声音，表现为完全没声音（图标走 --assetsDir 所以正常）。
+     *
+     * 启动前把共享 resources 复制到版本目录；已经复制过就跳过。
+     */
+    private fun prepareLegacyResources() {
+        if (!::gameManifest.isInitialized || gameManifest.assets != "pre-1.6") return
+        val source = File(getResourcesHome(version.getGameHome()))
+        if (!source.isDirectory) return
+        val target = File(version.getVersionPath(), "resources")
+        // sound3 / music 是 1.5.2 一定会加载的目录，存在就认为已经补齐
+        if (File(target, "sound3").isDirectory || File(target, "music").isDirectory) return
+
+        val start = System.currentTimeMillis()
+        runCatching {
+            source.copyRecursively(target, overwrite = false)
+        }.onSuccess {
+            Logger.info(
+                TAG,
+                "已为旧版本补齐声音资源：${source.path} -> ${target.path}，耗时 ${System.currentTimeMillis() - start}ms"
+            )
+        }.onFailure {
+            Logger.warning(TAG, "为旧版本补齐声音资源失败", it)
+        }
     }
 
     override fun MutableMap<String, String>.putJavaArgs() {
