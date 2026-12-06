@@ -318,6 +318,18 @@ class GameLauncher(
 
     override fun progressFinalUserArgs(args: MutableList<String>, ramAllocation: Int) {
         super.progressFinalUserArgs(args, version.getRamAllocation(activity))
+        // 1.5.2 及更早版本用的是老版 paulscode SoundSystem，它会调用
+        // ALC10.alcGetCurrentContext() 来判断音频上下文是否可用。Android 上
+        // libjsound.so 的 native alcGetCurrentContext 返回不对（拿不到 context），
+        // 老版 SoundSystem 便认为没有可用的音频设备，初始化后静默不发声；
+        // 1.6+ 的 SoundSystem 不依赖这个判断，所以正常。
+        // MioLibPatcher 自带的 ALC10Transformer 可以把该方法改成返回 LWJGL 自己
+        // 记录的 ALC10.alcContext，但它默认关闭，需要显式打开系统属性。
+        // 只对 pre-1.6（assetIndex = pre-1.6，资源走 map_to_resources）启用，
+        // 避免改变已经正常的 1.6+ / Cleanroom 的音频路径。
+        if (::gameManifest.isInitialized && gameManifest.assets == "pre-1.6") {
+            args.add("-Dmiolibpatcher.alc10=true")
+        }
         if (Renderers.isCurrentRendererValid()) {
             // 启用 SFPEW 时这里也要指到兼容层，否则 LWJGL 会绕过它直接加载渲染器
             args.add("-Dorg.lwjgl.opengl.libname=${getGameRendererLibrary(version)}")
