@@ -28,6 +28,7 @@ import com.zalith.pcl.game.account.isLocalAccount
 import com.zalith.pcl.game.account.offline.OfflineYggdrasilServer
 import com.zalith.pcl.game.multirt.Runtime
 import com.zalith.pcl.game.path.getAssetsHome
+import com.zalith.pcl.game.path.getResourcesHome
 import com.zalith.pcl.game.path.getLibrariesHome
 import com.zalith.pcl.game.plugin.natives.NativePluginManager
 import com.zalith.pcl.game.version.download.artifactToPath
@@ -364,7 +365,17 @@ class LaunchArgs(
         varArgMap["auth_xuid"] = account.xUid ?: ""
         varArgMap["assets_root"] = getAssetsHome(version.getGameHome())
         varArgMap["assets_index_name"] = gameManifest.assetIndex.id
-        varArgMap["game_assets"] = getAssetsHome(version.getGameHome())
+        // 1.6 以前的版本（assetIndex = pre-1.6，资源索引里 map_to_resources = true）
+        // 声音/音乐直接放在 .minecraft/resources/music、resources/sound 下，
+        // 游戏用 --assetsDir ${game_assets} 去这个目录找。下载器已经按
+        // map_to_resources 把资源写进 resources，这里却把 game_assets 固定成
+        // assets 目录，1.5.2 及更早的版本因此整个找不到音频，表现为完全没声音
+        // （1.6+ 用 assets，所以不受影响）。
+        varArgMap["game_assets"] = if (gameManifest.assets == "pre-1.6") {
+            getResourcesHome(version.getGameHome())
+        } else {
+            getAssetsHome(version.getGameHome())
+        }
         varArgMap["game_directory"] = gameDirPath.absolutePath
         varArgMap["user_properties"] = "{}"
         varArgMap["user_type"] = "msa"
